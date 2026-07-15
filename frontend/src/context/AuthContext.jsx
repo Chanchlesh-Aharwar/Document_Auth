@@ -1,51 +1,34 @@
-import { createContext, useContext, useState, useEffect } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { login as apiLogin, register as apiRegister } from '../api'
+import { createContext, useContext, useState, useEffect, useCallback } from 'react'
+import { getMe } from '../api'
 
-const AuthContext = createContext()
+const AuthContext = createContext(null)
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null)
   const [loading, setLoading] = useState(true)
 
-  useEffect(() => {
+  const fetchUser = useCallback(async () => {
     const token = localStorage.getItem('token')
-    const username = localStorage.getItem('username')
-    const role = localStorage.getItem('role')
-    if (token && username) {
-      setUser({ token, username, role })
-    }
+    if (!token) { setUser(null); setLoading(false); return }
+    try {
+      const u = await getMe()
+      if (u.profile) Object.assign(u, u.profile)
+      setUser(u)
+    } catch { setUser(null) }
     setLoading(false)
   }, [])
 
-  function login(username, password) {
-    return apiLogin(username, password).then(data => {
-      localStorage.setItem('token', data.access_token)
-      localStorage.setItem('username', data.username)
-      localStorage.setItem('role', data.role)
-      setUser({ token: data.access_token, username: data.username, role: data.role })
-      return data
-    })
-  }
-
-  function register(username, password, role, email) {
-    return apiRegister(username, password, role, email)
-  }
-
-  function logout() {
-    localStorage.removeItem('token')
-    localStorage.removeItem('username')
-    localStorage.removeItem('role')
-    setUser(null)
-  }
+  useEffect(() => { fetchUser() }, [fetchUser])
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, register, logout }}>
+    <AuthContext.Provider value={{ user, setUser, loading, fetchUser }}>
       {children}
     </AuthContext.Provider>
   )
 }
 
 export function useAuth() {
-  return useContext(AuthContext)
+  const c = useContext(AuthContext)
+  if (!c) throw new Error('useAuth must be within AuthProvider')
+  return c
 }

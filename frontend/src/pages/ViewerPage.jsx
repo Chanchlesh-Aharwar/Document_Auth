@@ -38,7 +38,7 @@ export default function ViewerPage() {
       </div>
       <EnhancedPdfViewer
         docId={docId}
-        role={user?.role}
+        canSign={user?.role === 'SIGNER'}
         onSign={handleSign}
         signing={signing}
       />

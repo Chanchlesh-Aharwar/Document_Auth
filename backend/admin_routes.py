@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, Form, Query
-from backend.database import SessionLocal, User, Document, DocumentType, ApprovalWorkflow, Approval, AuditLog
+from backend.database import SessionLocal, User, Document, DocumentType, Department
 import uuid
 from backend.auth_utils import hash_password, get_current_user
 
@@ -135,6 +135,44 @@ def delete_signer(signer_id: str, admin=Depends(get_admin)):
         db.close(); raise HTTPException(status_code=404, detail="Signer not found")
     db.delete(signer); db.commit(); db.close()
     return {"message": "Signer deleted successfully"}
+
+# ─── DEPARTMENTS ───────────────────────────────────────
+@router.get("/departments")
+def list_departments(admin=Depends(get_admin)):
+    db = SessionLocal()
+    deps = db.query(Department).all()
+    db.close()
+    return [{"id": d.id, "name": d.name, "code": d.code or ""} for d in deps]
+
+@router.post("/departments")
+def add_department(name: str = Form(...), code: str = Form(None), admin=Depends(get_admin)):
+    db = SessionLocal()
+    if db.query(Department).filter(Department.name == name).first():
+        db.close(); raise HTTPException(status_code=400, detail="Department already exists")
+    dept = Department(id=str(uuid.uuid4()), name=name, code=code)
+    db.add(dept); db.commit(); db.close()
+    return {"message": "Department added successfully"}
+
+@router.put("/departments/{department_id}")
+def update_department(department_id: str, name: str = Form(None),
+                      code: str = Form(None), admin=Depends(get_admin)):
+    db = SessionLocal()
+    dept = db.query(Department).filter(Department.id == department_id).first()
+    if not dept:
+        db.close(); raise HTTPException(status_code=404, detail="Department not found")
+    if name: dept.name = name
+    if code is not None: dept.code = code
+    db.commit(); db.close()
+    return {"message": "Department updated successfully"}
+
+@router.delete("/departments/{department_id}")
+def delete_department(department_id: str, admin=Depends(get_admin)):
+    db = SessionLocal()
+    dept = db.query(Department).filter(Department.id == department_id).first()
+    if not dept:
+        db.close(); raise HTTPException(status_code=404, detail="Department not found")
+    db.delete(dept); db.commit(); db.close()
+    return {"message": "Department deleted successfully"}
 
 # ─── DOCUMENT TYPES ─────────────────────────────────────
 @router.get("/document-types")
