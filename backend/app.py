@@ -1,6 +1,8 @@
+import sys
 from dotenv import load_dotenv
 from pathlib import Path
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from fastapi import FastAPI, UploadFile, File, HTTPException, Form, Query, Request
 from fastapi.staticfiles import StaticFiles
