@@ -2,13 +2,7 @@ import { useState } from 'react'
 import { useNavigate, Link } from 'react-router-dom'
 import { login, getMe } from '../api'
 import { useAuth } from '../context/AuthContext'
-import { GraduationCap, Users, Shield, Eye, EyeOff, Loader2, CheckCircle2 } from 'lucide-react'
-
-const roles = [
-  { id: 'student', label: 'Student', icon: GraduationCap, placeholder: 'Enrollment Number', desc: 'Login with your enrollment number' },
-  { id: 'faculty', label: 'Faculty', icon: Users, placeholder: 'Employee ID', desc: 'Login with your employee ID' },
-  { id: 'admin', label: 'Admin', icon: Shield, placeholder: 'Email Address', desc: 'Login with your admin email' },
-]
+import { GraduationCap, Eye, EyeOff, Loader2, CheckCircle2 } from 'lucide-react'
 
 const features = [
   'QR-based document verification',
@@ -18,7 +12,6 @@ const features = [
 ]
 
 export default function Login() {
-  const [activeRole, setActiveRole] = useState('student')
   const [identifier, setIdentifier] = useState('')
   const [password, setPassword] = useState('')
   const [showPw, setShowPw] = useState(false)
@@ -41,12 +34,10 @@ export default function Login() {
       else if (role === 'faculty') navigate('/faculty/documents')
       else navigate('/student/upload')
     } catch (err) {
-      setError(err.message || 'Login failed. Please check your credentials.')
+      setError(err.message || 'Invalid User ID or Password.')
     }
     setLoading(false)
   }
-
-  const role = roles.find(r => r.id === activeRole)
 
   return (
     <div className="min-h-screen flex" style={{ background: 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)' }}>
@@ -88,27 +79,8 @@ export default function Login() {
             <p className="text-sm text-white/50 mt-1">Sign in to your account to continue</p>
           </div>
 
-          {/* Role Tabs */}
           <div className="bg-white rounded-card border border-[#E5E7EB] shadow-sm overflow-hidden mb-4">
-            <div className="grid grid-cols-3 border-b border-[#E5E7EB]">
-              {roles.map(r => {
-                const Icon = r.icon
-                const active = activeRole === r.id
-                return (
-                  <button key={r.id} onClick={() => { setActiveRole(r.id); setError('') }}
-                    className={`flex flex-col items-center gap-1.5 py-3.5 px-2 text-xs font-medium transition-all duration-150 relative ${active ? 'text-[#667eea]' : 'text-[#9CA3AF] hover:text-[#4B5563] hover:bg-[#F9FAFB]'}`}>
-                    <Icon size={18} className={active ? 'text-[#667eea]' : ''} />
-                    <span>{r.label}</span>
-                    {active && <span className="absolute bottom-0 left-2 right-2 h-0.5 rounded-full" style={{ background: 'linear-gradient(90deg, #667eea 0%, #764ba2 100%)' }} />}
-                  </button>
-                )
-              })}
-            </div>
             <form onSubmit={handleSubmit} className="p-6 space-y-4">
-              <div className="text-center mb-2">
-                <p className="text-xs text-[#9CA3AF]">{role.desc}</p>
-              </div>
-
               {error && (
                 <div className="alert-error">
                   <p className="font-medium">{error}</p>
@@ -116,8 +88,8 @@ export default function Login() {
               )}
 
               <div>
-                <label className="label">{role.placeholder}</label>
-                <input className="input" placeholder={`Enter your ${role.placeholder.toLowerCase()}`}
+                <label className="label">User ID</label>
+                <input className="input" placeholder="Enter enrollment number, employee ID, or email"
                   value={identifier} onChange={e => setIdentifier(e.target.value)} required
                   autoFocus />
               </div>
@@ -145,7 +117,7 @@ export default function Login() {
               <button type="submit" disabled={loading}
                 className="btn-primary w-full py-2.5">
                 {loading ? <Loader2 size={16} className="animate-spin" /> : null}
-                {loading ? 'Signing in...' : `Sign In as ${role.label}`}
+                {loading ? 'Signing in...' : 'Sign In'}
               </button>
 
               <p className="text-center text-sm text-[#9CA3AF] pt-2">

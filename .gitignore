@@ -18,3 +18,5 @@ backend_out.log
 backend_stdout.log
 backend_stderr.log
 backend_stderr2.log
+
+venv/
