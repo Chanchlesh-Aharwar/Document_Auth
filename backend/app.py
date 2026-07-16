@@ -503,17 +503,33 @@ def bulk_import_students(file: UploadFile = File(...), _=Depends(get_admin)):
     db = SessionLocal()
     student_role = db.query(Role).filter(Role.name == "student").first()
     count = 0
-    for row in reader:
-        enrollment = row.get("enrollment_number") or row.get("enrollment number", "")
+    errors = []
+    for i, row in enumerate(reader, start=1):
         full_name = row.get("name") or row.get("full_name", "")
+        if not full_name:
+            errors.append(f"Row {i}: missing 'name'")
+            continue
         dept_name = row.get("department", "")
+        if not dept_name:
+            errors.append(f"Row {i}: missing 'department'")
+            continue
         course_name = row.get("course", "")
+        if not course_name:
+            errors.append(f"Row {i}: missing 'course'")
+            continue
+        enrollment = row.get("enrollment_number") or row.get("enrollment number", "")
         semester = row.get("semester", "1")
         pwd = row.get("password", "password123")
         email = row.get("email") or None
 
-        dept = db.query(Department).filter(Department.name == dept_name).first() if dept_name else None
-        course = db.query(Course).filter(Course.name == course_name).first() if course_name else None
+        dept = db.query(Department).filter(Department.name == dept_name).first()
+        if not dept:
+            errors.append(f"Row {i}: department '{dept_name}' not found")
+            continue
+        course = db.query(Course).filter(Course.name == course_name).first()
+        if not course:
+            errors.append(f"Row {i}: course '{course_name}' not found")
+            continue
         enroll_val = enrollment or f"ENR{uuid.uuid4().hex[:8].upper()}"
         user = User(id=str(uuid.uuid4()), role_id=student_role.id,
                     hashed_password=hash_password(pwd),
@@ -521,16 +537,21 @@ def bulk_import_students(file: UploadFile = File(...), _=Depends(get_admin)):
         db.add(user)
         sp = StudentProfile(
             user_id=user.id, enrollment_number=enroll_val,
-            full_name=full_name or f"Student_{uuid.uuid4().hex[:6]}",
-            department_id=dept.id if dept else db.query(Department).first().id,
-            course_id=course.id if course else None,
+            full_name=full_name,
+            department_id=dept.id,
+            course_id=course.id,
             semester=int(semester), admission_year=datetime.utcnow().year
         )
         db.add(sp)
         count += 1
     db.commit()
     db.close()
-    return {"message": f"{count} students imported"}
+    msg = f"{count} students imported"
+    if errors:
+        msg += f". Errors: {'; '.join(errors[:5])}"
+        if len(errors) > 5:
+            msg += f" (+{len(errors)-5} more)"
+    return {"message": msg}
 
 @app.put("/api/students/{user_id}")
 def update_student(user_id: str, full_name: str = Form(None), semester: int = Form(None),

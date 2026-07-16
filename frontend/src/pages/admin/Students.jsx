@@ -248,14 +248,15 @@ export default function AdminStudents() {
             <div className="space-y-4">
               <p className="text-sm text-[#4B5563]">Upload a CSV file with student data. Accepted columns:</p>
               <div className="bg-[#F9FAFB] rounded-card p-3.5 text-xs font-mono text-[#4B5563] space-y-1 border border-[#E5E7EB]">
-                <div><span className="text-[#111827] font-semibold">name</span> (required), <span className="text-[#111827] font-semibold">enrollment number</span> (optional)</div>
-                <div><span className="text-[#9CA3AF]">email</span>, <span className="text-[#9CA3AF]">course</span>, <span className="text-[#9CA3AF]">semester</span> (default: 1), <span className="text-[#9CA3AF]">password</span> (default: password123)</div>
+                <div><span className="text-[#111827] font-semibold">name</span> (required), <span className="text-[#111827] font-semibold">department</span> (required — must match existing department name)</div>
+                <div><span className="text-[#111827] font-semibold">course</span> (required — must match existing course name), <span className="text-[#9CA3AF]">enrollment number</span> (optional)</div>
+                <div><span className="text-[#9CA3AF]">email</span>, <span className="text-[#9CA3AF]">semester</span> (default: 1), <span className="text-[#9CA3AF]">password</span> (default: password123)</div>
               </div>
               <div className="border border-[#E5E7EB] rounded-card p-3">
                 <p className="text-xs text-[#9CA3AF] mb-2">Example CSV row:</p>
-                <code className="text-xs bg-[#F9FAFB] p-2.5 block rounded border border-[#E5E7EB] leading-relaxed">name,enrollment number,email,course,semester,password<br />John Doe,JOHN2026,john@test.com,Computer Science,3,pass123</code>
+                <code className="text-xs bg-[#F9FAFB] p-2.5 block rounded border border-[#E5E7EB] leading-relaxed">name,department,course,enrollment number,email,semester<br />John Doe,Computer Science,B.Tech,ENR001,john@test.com,3</code>
               </div>
-              <a href="data:text/csv;charset=utf-8,name,enrollment number,email,course,semester,password%0AJohn Doe,ENR001,john@test.com,Computer Science,1,password123%0A" download="student_template.csv" className="btn-ghost btn-sm text-xs">Download Template CSV</a>
+              <a href="data:text/csv;charset=utf-8,name,department,course,enrollment number,email,semester%0AJohn Doe,Computer Science,B.Tech,ENR001,john@test.com,1%0A" download="student_template.csv" className="btn-ghost btn-sm text-xs">Download Template CSV</a>
               <input type="file" accept=".csv" onChange={e => setImportFile(e.target.files[0])} className="block w-full text-sm text-[#4B5563] file:mr-4 file:py-2 file:px-4 file:rounded-btn file:border-0 file:text-sm file:font-medium file:bg-[#F3F4F6] file:text-[#667eea] hover:file:bg-[#E5E7EB] cursor-pointer" />
               <div className="flex gap-3"><button className="btn-primary flex-1" onClick={handleImport} disabled={!importFile}>Import</button><button className="btn-secondary" onClick={() => { setShowImport(false); setImportFile(null) }}>Cancel</button></div>
             </div>

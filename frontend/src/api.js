@@ -201,7 +201,7 @@ export function bulkImportStudents(file) {
     method: 'POST',
     headers: { 'Authorization': `Bearer ${token}` },
     body: fd
-  }).then(r => { if (!r.ok) throw new Error('Import failed'); return r.json() })
+  }).then(r => { if (!r.ok) return r.json().then(e => { throw new Error(e.detail || 'Import failed') }); return r.json() })
 }
 
 export function getNotifications() {
