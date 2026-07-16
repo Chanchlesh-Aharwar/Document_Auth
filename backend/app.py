@@ -498,7 +498,8 @@ def list_students(search: str = "", page: int = 1, per_page: int = 20, _=Depends
 
 @app.post("/api/students/bulk-import")
 def bulk_import_students(file: UploadFile = File(...), _=Depends(get_admin)):
-    content = file.file.read().decode()
+    raw = file.file.read()
+    content = raw.decode("utf-8-sig")
     reader = csv.DictReader(io.StringIO(content))
     db = SessionLocal()
     student_role = db.query(Role).filter(Role.name == "student").first()
