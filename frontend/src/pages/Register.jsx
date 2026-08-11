@@ -20,9 +20,8 @@ export default function Register() {
     setLoading(true)
     try {
       const data = { ...form }
-      if (data.role === 'student') delete data.employee_id
+      if (data.role === 'student') { delete data.employee_id; delete data.department_id }
       else { delete data.enrollment_number }
-      delete data.department_id
       if (data.role === 'faculty' && data.employee_id) {
         data.role = 'assistant_professor'
       }
@@ -78,16 +77,18 @@ export default function Register() {
                 </div>
               )}
               <div className="sm:col-span-2">
-                <label className="label"><Building2 size={14} className="inline mr-1 text-[#9CA3AF]" /> Department</label>
-                <select className="select" value={form.department_id} onChange={e => set({ department_id: e.target.value })} required>
-                  <option value="">Select your department</option>
-                  {deps.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
-                </select>
-              </div>
-              <div className="sm:col-span-2">
                 <label className="label"><Lock size={14} className="inline mr-1 text-[#9CA3AF]" /> Password</label>
                 <input className="input" type="password" value={form.password} onChange={e => set({ password: e.target.value })} required minLength={6} placeholder="Min. 6 characters" />
               </div>
+              {form.role === 'faculty' && (
+                <div className="sm:col-span-2">
+                  <label className="label"><Building2 size={14} className="inline mr-1 text-[#9CA3AF]" /> Department</label>
+                  <select className="select" value={form.department_id} onChange={e => set({ department_id: e.target.value })} required>
+                    <option value="">Select your department</option>
+                    {deps.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
+                  </select>
+                </div>
+              )}
             </div>
 
             <button type="submit" disabled={loading} className="btn-primary w-full py-2.5 mt-2">

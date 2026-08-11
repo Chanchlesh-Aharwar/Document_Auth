@@ -57,7 +57,8 @@ class Course(Base):
 
 class StudentProfile(Base):
     __tablename__ = "student_profiles"
-    user_id = Column(String, ForeignKey("users.id"), primary_key=True, index=True)
+    id = Column(String, primary_key=True, index=True)
+    user_id = Column(String, ForeignKey("users.id"), index=True, nullable=True)
     enrollment_number = Column(String, unique=True, nullable=False, index=True)
     full_name = Column(String, nullable=False)
     department_id = Column(String, ForeignKey("departments.id"), nullable=False)

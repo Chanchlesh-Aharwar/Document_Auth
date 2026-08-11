@@ -41,6 +41,12 @@ def on_startup():
             db.execute(text("ALTER TABLE approvals ADD COLUMN IF NOT EXISTS comment TEXT"))
             db.execute(text("ALTER TABLE approvals ADD COLUMN IF NOT EXISTS created_at TIMESTAMP DEFAULT NOW()"))
             db.execute(text("ALTER TABLE documents ADD COLUMN IF NOT EXISTS is_deleted BOOLEAN DEFAULT FALSE"))
+            db.execute(text("ALTER TABLE student_profiles ADD COLUMN IF NOT EXISTS id VARCHAR"))
+            db.execute(text("UPDATE student_profiles SET id = gen_random_uuid()::text WHERE id IS NULL OR id = ''"))
+            db.execute(text("ALTER TABLE student_profiles DROP CONSTRAINT IF EXISTS student_profiles_pkey"))
+            db.execute(text("ALTER TABLE student_profiles ALTER COLUMN user_id DROP NOT NULL"))
+            db.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ux_student_profiles_user_id ON student_profiles(user_id)"))
+            db.execute(text("ALTER TABLE student_profiles ADD CONSTRAINT student_profiles_pkey PRIMARY KEY (id)"))
             db.commit()
     except Exception as e:
         logger.warning(f"Migration warning: {e}")
@@ -191,7 +197,8 @@ def login(identifier: str = Form(...), password: str = Form(...)):
 
 @app.post("/api/auth/register")
 def register(password: str = Form(...), email: str = Form(""), role: str = Form(...),
-             full_name: str = Form(...), department_id: str = Form(None)):
+             full_name: str = Form(...), department_id: str = Form(None),
+             enrollment_number: str = Form("")):
     db = SessionLocal()
     role_obj = db.query(Role).filter(Role.name == role).first()
     if not role_obj:
@@ -202,19 +209,28 @@ def register(password: str = Form(...), email: str = Form(""), role: str = Form(
         db.close()
         raise HTTPException(status_code=400, detail="Email already in use")
 
+    if role == "student":
+        sp = db.query(StudentProfile).filter(StudentProfile.enrollment_number == enrollment_number).first()
+        if not sp:
+            db.close()
+            raise HTTPException(status_code=404, detail="Enrollment number not found. Please contact the college administration.")
+        if sp.user_id:
+            db.close()
+            raise HTTPException(status_code=400, detail="Student account already exists. Please login.")
+        user = User(id=str(uuid.uuid4()), role_id=role_obj.id,
+                    hashed_password=hash_password(password), email=email or None, status="active")
+        db.add(user)
+        sp.user_id = user.id
+        db.add(sp)
+        db.commit()
+        db.close()
+        return {"message": "User registered successfully", "linked": True}
+
     user = User(id=str(uuid.uuid4()), role_id=role_obj.id,
                 hashed_password=hash_password(password), email=email or None, status="active")
     db.add(user)
 
-    if role == "student":
-        dept_id = department_id or db.query(Department).first().id
-        course = db.query(Course).join(course_departments).filter(course_departments.c.department_id == dept_id).first()
-        enroll = f"ENR{datetime.utcnow().year}{uuid.uuid4().hex[:6].upper()}"
-        sp = StudentProfile(user_id=user.id, enrollment_number=enroll, full_name=full_name,
-                            department_id=dept_id, course_id=course.id if course else dept_id,
-                            semester=1, admission_year=datetime.utcnow().year)
-        db.add(sp)
-    elif role in ("assistant_professor", "professor", "hod"):
+    if role in ("assistant_professor", "professor", "hod"):
         dept_id = department_id or db.query(Department).first().id
         emp_id = f"EMP{datetime.utcnow().year}{uuid.uuid4().hex[:6].upper()}"
         fp = FacultyProfile(user_id=user.id, employee_id=emp_id, full_name=full_name,
@@ -443,7 +459,7 @@ def create_student(full_name: str = Form(...), email: str = Form(""), enrollment
     if not course_id:
         course = db.query(Course).join(course_departments).filter(course_departments.c.department_id == department_id).first()
         course_id = course.id if course else None
-    sp = StudentProfile(user_id=uid, enrollment_number=enrollment_number, full_name=full_name,
+    sp = StudentProfile(id=str(uuid.uuid4()), user_id=uid, enrollment_number=enrollment_number, full_name=full_name,
                         department_id=department_id, course_id=course_id, semester=semester,
                         section=section or None, mobile=mobile or None, address=address or None,
                         admission_year=admission_year or datetime.utcnow().year)
@@ -537,7 +553,7 @@ def bulk_import_students(file: UploadFile = File(...), _=Depends(get_admin)):
                     email=email, status="active")
         db.add(user)
         sp = StudentProfile(
-            user_id=user.id, enrollment_number=enroll_val,
+            id=str(uuid.uuid4()), user_id=user.id, enrollment_number=enroll_val,
             full_name=full_name,
             department_id=dept.id,
             course_id=course.id,
