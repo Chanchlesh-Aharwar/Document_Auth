@@ -22,9 +22,12 @@ class User(Base):
     __tablename__ = "users"
     id = Column(String, primary_key=True, index=True)
     role_id = Column(String, ForeignKey("roles.id"), nullable=False)
-    hashed_password = Column(String, nullable=False)
+    hashed_password = Column(String, nullable=True)
     email = Column(String, unique=True, nullable=True)
-    status = Column(String, default="active")
+    status = Column(String, default="PENDING")
+    activation_token_hash = Column(String, nullable=True)
+    activation_expires_at = Column(DateTime, nullable=True)
+    activated_at = Column(DateTime, nullable=True)
     last_login = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 

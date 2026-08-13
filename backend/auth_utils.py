@@ -6,10 +6,13 @@ from fastapi.security import OAuth2PasswordBearer
 import os
 import random
 import string
+import secrets
+import hashlib
 
 SECRET_KEY = os.getenv("SECRET_KEY", "supersecretkey")
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24
+ACTIVATION_TOKEN_EXPIRE_DAYS = 7
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login")
@@ -40,6 +43,14 @@ def create_access_token(data: dict, expires_delta: timedelta = None):
     expire = datetime.utcnow() + (expires_delta or timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES))
     to_encode.update({"exp": expire})
     return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
+
+def generate_activation_token() -> str:
+    """Generate a cryptographically secure, unique activation token."""
+    return secrets.token_urlsafe(48)
+
+def hash_activation_token(token: str) -> str:
+    """Hash the raw activation token. Only the hash is stored in the DB."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 def get_current_user(token: str = Depends(oauth2_scheme)):
     from backend.database import SessionLocal, User, Role

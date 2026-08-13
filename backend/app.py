@@ -41,6 +41,10 @@ def on_startup():
             db.execute(text("ALTER TABLE approvals ADD COLUMN IF NOT EXISTS comment TEXT"))
             db.execute(text("ALTER TABLE approvals ADD COLUMN IF NOT EXISTS created_at TIMESTAMP DEFAULT NOW()"))
             db.execute(text("ALTER TABLE documents ADD COLUMN IF NOT EXISTS is_deleted BOOLEAN DEFAULT FALSE"))
+            db.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS activation_token_hash VARCHAR"))
+            db.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS activation_expires_at TIMESTAMP"))
+            db.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS activated_at TIMESTAMP"))
+            db.execute(text("ALTER TABLE users ALTER COLUMN hashed_password DROP NOT NULL"))
             db.execute(text("ALTER TABLE student_profiles ADD COLUMN IF NOT EXISTS id VARCHAR"))
             db.execute(text("UPDATE student_profiles SET id = gen_random_uuid()::text WHERE id IS NULL OR id = ''"))
             db.execute(text("ALTER TABLE student_profiles DROP CONSTRAINT IF EXISTS student_profiles_pkey"))
@@ -73,7 +77,8 @@ def send_email(to_email, subject, body):
 
 from backend.auth_utils import (
     hash_password, verify_password, create_access_token, get_current_user,
-    SECRET_KEY, ALGORITHM, generate_otp, store_otp, verify_otp
+    SECRET_KEY, ALGORITHM, generate_otp, store_otp, verify_otp,
+    generate_activation_token, hash_activation_token, ACTIVATION_TOKEN_EXPIRE_DAYS
 )
 
 FACULTY_ROLES = {"assistant_professor", "professor", "hod", "dean", "director"}
@@ -163,12 +168,19 @@ def login(identifier: str = Form(...), password: str = Form(...)):
                 user = faculty.user
                 role_name = faculty.designation
 
-    if not user or not verify_password(password, user.hashed_password):
+    if not user:
         db.close()
         raise HTTPException(status_code=401, detail="Invalid credentials")
-    if user.status != "active":
+    status = (user.status or "PENDING").upper()
+    if status == "PENDING":
         db.close()
-        raise HTTPException(status_code=403, detail="Account is inactive")
+        raise HTTPException(status_code=403, detail="Account is pending activation. Please activate your account.")
+    if status in ("DISABLED", "INACTIVE"):
+        db.close()
+        raise HTTPException(status_code=403, detail="Account is disabled. Please contact the administration.")
+    if not user.hashed_password or not verify_password(password, user.hashed_password):
+        db.close()
+        raise HTTPException(status_code=401, detail="Invalid credentials")
 
     user.last_login = datetime.utcnow()
     db.commit()
@@ -240,6 +252,31 @@ def register(password: str = Form(...), email: str = Form(""), role: str = Form(
     db.commit()
     db.close()
     return {"message": "User registered successfully"}
+
+@app.post("/api/auth/activate")
+def activate_account(token: str = Form(...), password: str = Form(...)):
+    if len(password) < 6:
+        raise HTTPException(status_code=400, detail="Password must be at least 6 characters")
+    token_hash = hash_activation_token(token)
+    db = SessionLocal()
+    user = db.query(User).filter(User.activation_token_hash == token_hash).first()
+    if not user:
+        db.close()
+        raise HTTPException(status_code=400, detail="Invalid or expired activation token")
+    if user.status and user.status.upper() == "ACTIVE":
+        db.close()
+        raise HTTPException(status_code=400, detail="Account is already activated")
+    if not user.activation_expires_at or datetime.utcnow() > user.activation_expires_at:
+        db.close()
+        raise HTTPException(status_code=400, detail="Activation token has expired")
+    user.hashed_password = hash_password(password)
+    user.status = "ACTIVE"
+    user.activated_at = datetime.utcnow()
+    user.activation_token_hash = None
+    user.activation_expires_at = None
+    db.commit()
+    db.close()
+    return {"message": "Account activated successfully. You can now login."}
 
 @app.get("/api/auth/me")
 def get_me(user: User = Depends(get_current_user)):
@@ -387,23 +424,28 @@ def delete_course(course_id: str, _=Depends(get_admin)):
 @app.post("/api/admin/faculty")
 def create_faculty(full_name: str = Form(...), email: str = Form(""), employee_id: str = Form(...),
                    department_id: str = Form(...), designation: str = Form("assistant_professor"),
-                   password: str = Form("password123"), _=Depends(get_admin)):
+                   _=Depends(get_admin)):
     db = SessionLocal()
     role = db.query(Role).filter(Role.name == designation).first()
     if not role:
         roles = db.query(Role).all()
         designation = "assistant_professor"
         role = db.query(Role).filter(Role.name == designation).first()
+    activation_token = generate_activation_token()
     uid = str(uuid.uuid4())
-    user = User(id=uid, role_id=role.id, hashed_password=hash_password(password),
-                email=email or None, status="active")
+    user = User(id=uid, role_id=role.id, hashed_password=None,
+                email=email or None, status="PENDING",
+                activation_token_hash=hash_activation_token(activation_token),
+                activation_expires_at=datetime.utcnow() + timedelta(days=ACTIVATION_TOKEN_EXPIRE_DAYS))
     db.add(user)
     fp = FacultyProfile(user_id=uid, employee_id=employee_id, full_name=full_name,
                         department_id=department_id, designation=designation)
     db.add(fp)
     db.commit()
     db.close()
-    return {"message": "Faculty created", "user_id": uid}
+    return {"message": "Faculty created (account pending activation)", "user_id": uid,
+            "activation_token": activation_token,
+            "activation_expires_at": (datetime.utcnow() + timedelta(days=ACTIVATION_TOKEN_EXPIRE_DAYS)).isoformat()}
 
 @app.put("/api/admin/faculty/{user_id}")
 def update_faculty(user_id: str, full_name: str = Form(None), email: str = Form(None),
@@ -433,7 +475,7 @@ def delete_faculty(user_id: str, _=Depends(get_admin)):
     user = db.query(User).filter(User.id == user_id).first()
     db.delete(fp)
     if user:
-        user.status = "inactive"
+        user.status = "DISABLED"
     db.commit()
     db.close()
     return {"message": "Faculty deleted"}
@@ -443,7 +485,7 @@ def create_student(full_name: str = Form(...), email: str = Form(""), enrollment
                    department_id: str = Form(...), course_id: str = Form(None),
                    semester: int = Form(1), section: str = Form(""), mobile: str = Form(""),
                    address: str = Form(""), admission_year: int = Form(None),
-                   password: str = Form("password123"), _=Depends(get_admin)):
+                   _=Depends(get_admin)):
     db = SessionLocal()
     if db.query(StudentProfile).filter(StudentProfile.enrollment_number == enrollment_number).first():
         db.close()
@@ -452,9 +494,12 @@ def create_student(full_name: str = Form(...), email: str = Form(""), enrollment
         db.close()
         raise HTTPException(status_code=400, detail="Email already in use")
     role = db.query(Role).filter(Role.name == "student").first()
+    activation_token = generate_activation_token()
     uid = str(uuid.uuid4())
-    user = User(id=uid, role_id=role.id, hashed_password=hash_password(password),
-                email=email or None, status="active")
+    user = User(id=uid, role_id=role.id, hashed_password=None,
+                email=email or None, status="PENDING",
+                activation_token_hash=hash_activation_token(activation_token),
+                activation_expires_at=datetime.utcnow() + timedelta(days=ACTIVATION_TOKEN_EXPIRE_DAYS))
     db.add(user)
     if not course_id:
         course = db.query(Course).join(course_departments).filter(course_departments.c.department_id == department_id).first()
@@ -466,12 +511,14 @@ def create_student(full_name: str = Form(...), email: str = Form(""), enrollment
     db.add(sp)
     db.commit()
     db.close()
-    return {"message": "Student created", "user_id": uid}
+    return {"message": "Student created (account pending activation)", "user_id": uid,
+            "activation_token": activation_token,
+            "activation_expires_at": (datetime.utcnow() + timedelta(days=ACTIVATION_TOKEN_EXPIRE_DAYS)).isoformat()}
 
 @app.get("/api/faculty")
 def list_faculty(department_id: str = None):
     db = SessionLocal()
-    q = db.query(FacultyProfile).join(User).filter(User.status == "active")
+    q = db.query(FacultyProfile).join(User).filter(func.upper(User.status).in_(("ACTIVE", "PENDING")))
     if department_id:
         q = q.filter(FacultyProfile.department_id == department_id)
     faculty = q.all()
@@ -490,7 +537,7 @@ def list_faculty(department_id: str = None):
 @app.get("/api/students")
 def list_students(search: str = "", page: int = 1, per_page: int = 20, _=Depends(get_admin)):
     db = SessionLocal()
-    q = db.query(StudentProfile).join(User).filter(User.status == "active")
+    q = db.query(StudentProfile).join(User).filter(func.upper(User.status).in_(("ACTIVE", "PENDING")))
     if search:
         q = q.filter(StudentProfile.full_name.ilike(f"%{search}%") |
                      StudentProfile.enrollment_number.ilike(f"%{search}%"))
@@ -604,7 +651,7 @@ def delete_student(user_id: str, _=Depends(get_admin)):
     user = db.query(User).filter(User.id == user_id).first()
     db.delete(sp)
     if user:
-        user.status = "inactive"
+        user.status = "DISABLED"
     db.commit()
     db.close()
     return {"message": "Student deleted"}
