@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react'
-import { getStudents, createStudent, updateStudent, deleteStudent, getDepartments, getCourses, bulkImportStudents } from '../../api'
-import { Search, Plus, Upload, Edit3, Trash2, GraduationCap, ChevronLeft, ChevronRight, Loader2, X } from 'lucide-react'
+import { getStudents, createStudent, updateStudent, deleteStudent, getDepartments, getCourses, bulkImportStudents, resendActivation } from '../../api'
+import { Search, Plus, Upload, Edit3, Trash2, GraduationCap, ChevronLeft, ChevronRight, Loader2, X, Check, Copy, Mail, AlertTriangle } from 'lucide-react'
 
 const PAGE_SIZE = 10
 
@@ -12,11 +12,13 @@ export default function AdminStudents() {
   const [search, setSearch] = useState('')
   const [page, setPage] = useState(0)
   const [modal, setModal] = useState(null)
-  const [form, setForm] = useState({ full_name: '', email: '', enrollment_number: '', department_id: '', course_id: '', semester: '1', section: '', mobile: '', address: '', admission_year: new Date().getFullYear().toString(), password: 'password123' })
+  const [form, setForm] = useState({ full_name: '', email: '', enrollment_number: '', department_id: '', course_id: '', semester: '1', section: '', mobile: '', address: '', admission_year: new Date().getFullYear().toString() })
   const [editId, setEditId] = useState(null)
   const [saving, setSaving] = useState(false)
   const [showImport, setShowImport] = useState(false)
   const [importFile, setImportFile] = useState(null)
+  const [newToken, setNewToken] = useState(null)
+  const [copied, setCopied] = useState(false)
 
   const load = useCallback(() => {
     setLoading(true)
@@ -36,7 +38,7 @@ export default function AdminStudents() {
 
   const openAdd = () => {
     setModal('add')
-    setForm({ full_name: '', email: '', enrollment_number: '', department_id: '', course_id: '', semester: '1', section: '', mobile: '', address: '', admission_year: new Date().getFullYear().toString(), password: 'password123' })
+    setForm({ full_name: '', email: '', enrollment_number: '', department_id: '', course_id: '', semester: '1', section: '', mobile: '', address: '', admission_year: new Date().getFullYear().toString() })
     setEditId(null)
   }
   const openEdit = s => {
@@ -52,8 +54,7 @@ export default function AdminStudents() {
       section: s.section || '',
       mobile: s.mobile || '',
       address: s.address || '',
-      admission_year: String(s.admission_year || new Date().getFullYear()),
-      password: ''
+      admission_year: String(s.admission_year || new Date().getFullYear())
     })
   }
 
@@ -79,7 +80,8 @@ export default function AdminStudents() {
         }
         await updateStudent(editId, data)
       } else {
-        await createStudent(form)
+        const res = await createStudent(form)
+        if (res.activation_token) { setNewToken(res); setCopied(false) }
       }
       setModal(null); load()
     } catch (e) { alert(e.message) }
@@ -94,6 +96,25 @@ export default function AdminStudents() {
   const handleImport = async () => {
     if (!importFile) return
     try { await bulkImportStudents(importFile); setShowImport(false); setImportFile(null); load() } catch (e) { alert(e.message) }
+  }
+
+  const handleResend = async id => {
+    if (!confirm('Resend the activation email to this student?')) return
+    try {
+      const res = await resendActivation(id)
+      alert(res.message || 'Activation email resent')
+    } catch (e) { alert(e.message) }
+  }
+
+  const statusBadge = (status) => {
+    const s = (status || 'PENDING').toUpperCase()
+    const styles = s === 'ACTIVE' ? 'bg-[#E8F5E9] text-[#2E7D32]' : s === 'DISABLED' || s === 'INACTIVE' ? 'bg-[#FDECEC] text-[#D32F2F]' : 'bg-[#FFF8E1] text-[#F57F17]'
+    return <span className={`px-2 py-0.5 rounded text-xs font-semibold ${styles}`}>{s.charAt(0) + s.slice(1).toLowerCase()}</span>
+  }
+
+  const activationBadge = (s) => {
+    const activated = s?.activation_status === 'ACTIVATED'
+    return <span className={`px-2 py-0.5 rounded text-xs font-semibold ${activated ? 'bg-[#E8F5E9] text-[#2E7D32]' : 'bg-[#FFF8E1] text-[#F57F17]'}`}>{activated ? 'Activated' : 'Pending'}</span>
   }
 
   return (
@@ -125,7 +146,7 @@ export default function AdminStudents() {
           ) : (
             <div className="table-wrap border-0 rounded-none">
               <table>
-                <thead><tr><th className="table-header">Name</th><th className="table-header">Enrollment</th><th className="table-header">Email</th><th className="table-header">Department</th><th className="table-header">Semester</th><th className="table-header text-right">Actions</th></tr></thead>
+                <thead><tr><th className="table-header">Name</th><th className="table-header">Enrollment</th><th className="table-header">Email</th><th className="table-header">Department</th><th className="table-header">Status</th><th className="table-header">Activation</th><th className="table-header text-right">Actions</th></tr></thead>
                 <tbody>
                   {paginated.map(s => (
                     <tr key={s.id || s.user_id}>
@@ -133,9 +154,13 @@ export default function AdminStudents() {
                       <td className="table-cell font-mono text-xs text-[#4B5563]">{s.enrollment_number}</td>
                       <td className="table-cell text-[#9CA3AF]">{s.email || '-'}</td>
                       <td className="table-cell text-[#4B5563]">{s.department_name || s.department || '-'}</td>
-                      <td className="table-cell"><span className="px-2 py-0.5 bg-[#F3F4F6] text-[#4B5563] rounded text-xs font-medium">Sem {s.semester || '-'}</span></td>
+                      <td className="table-cell">{statusBadge(s.status)}</td>
+                      <td className="table-cell">{activationBadge(s)}</td>
                       <td className="table-cell text-right">
                         <div className="flex gap-1.5 justify-end">
+                          {s.status === 'PENDING' && (
+                            <button onClick={() => handleResend(s.id || s.user_id)} className="btn-ghost btn-sm p-1.5 text-[#667eea] hover:bg-[#EEF2FF]" title="Resend activation email"><Mail size={14} /></button>
+                          )}
                           <button onClick={() => openEdit(s)} className="btn-ghost btn-sm p-1.5" title="Edit"><Edit3 size={14} /></button>
                           <button onClick={() => handleDelete(s.id || s.user_id)} className="btn-ghost btn-sm p-1.5 text-[#D32F2F] hover:bg-[#FDECEC]" title="Delete"><Trash2 size={14} /></button>
                         </div>
@@ -217,12 +242,6 @@ export default function AdminStudents() {
                 <label className="label">Admission Year</label>
                 <input className="input" type="number" min="2000" max="2099" value={form.admission_year} onChange={e => setForm(p => ({ ...p, admission_year: e.target.value }))} />
               </div>
-              {!editId && (
-                <div>
-                  <label className="label">Password</label>
-                  <input className="input" type="password" value={form.password} onChange={e => setForm(p => ({ ...p, password: e.target.value }))} placeholder="Default: password123" />
-                </div>
-              )}
             </div>
             <div className="flex gap-3 pt-5 mt-4 border-t border-[#E5E7EB]">
               <button onClick={handleSave} disabled={saving || !form.full_name || !form.enrollment_number} className="btn-primary flex-1">
@@ -250,7 +269,7 @@ export default function AdminStudents() {
               <div className="bg-[#F9FAFB] rounded-card p-3.5 text-xs font-mono text-[#4B5563] space-y-1 border border-[#E5E7EB]">
                 <div><span className="text-[#111827] font-semibold">name</span> (required), <span className="text-[#111827] font-semibold">department</span> (required — must match existing department name)</div>
                 <div><span className="text-[#111827] font-semibold">course</span> (required — must match existing course name), <span className="text-[#9CA3AF]">enrollment number</span> (optional)</div>
-                <div><span className="text-[#9CA3AF]">email</span>, <span className="text-[#9CA3AF]">semester</span> (default: 1), <span className="text-[#9CA3AF]">password</span> (default: password123)</div>
+                <div><span className="text-[#9CA3AF]">email</span>, <span className="text-[#9CA3AF]">semester</span> (default: 1)</div>
               </div>
               <div className="border border-[#E5E7EB] rounded-card p-3">
                 <p className="text-xs text-[#9CA3AF] mb-2">Example CSV row:</p>
@@ -259,6 +278,40 @@ export default function AdminStudents() {
               <a href="data:text/csv;charset=utf-8,name,department,course,enrollment number,email,semester%0AJohn Doe,Computer Science,B.Tech,ENR001,john@test.com,1%0A" download="student_template.csv" className="btn-ghost btn-sm text-xs">Download Template CSV</a>
               <input type="file" accept=".csv" onChange={e => setImportFile(e.target.files[0])} className="block w-full text-sm text-[#4B5563] file:mr-4 file:py-2 file:px-4 file:rounded-btn file:border-0 file:text-sm file:font-medium file:bg-[#F3F4F6] file:text-[#667eea] hover:file:bg-[#E5E7EB] cursor-pointer" />
               <div className="flex gap-3"><button className="btn-primary flex-1" onClick={handleImport} disabled={!importFile}>Import</button><button className="btn-secondary" onClick={() => { setShowImport(false); setImportFile(null) }}>Cancel</button></div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {newToken && (
+        <div className="modal-overlay">
+          <div className="modal-content" onClick={e => e.stopPropagation()}>
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="modal-title">Student Created — Pending Activation</h3>
+              <button onClick={() => setNewToken(null)} className="p-1.5 rounded-lg text-[#9CA3AF] hover:bg-[#F9FAFB] transition-colors"><X size={18} /></button>
+            </div>
+            {newToken.email_sent ? (
+              <p className="text-sm text-[#4B5563] mb-3">An activation email with a one-time activation link has been sent to the student's email address. The link expires in 7 days.</p>
+            ) : (
+              <div className="mb-4">
+                <div className="alert-warning flex items-start gap-2">
+                  <AlertTriangle size={16} className="mt-0.5 shrink-0" />
+                  <p className="font-medium">{newToken.message || 'Activation email could not be sent.'}</p>
+                </div>
+                <p className="text-sm text-[#4B5563] mt-3">You can manually share the one-time activation token below, or use the mail icon in the student list to resend it later.</p>
+              </div>
+            )}
+            <div className="bg-[#F9FAFB] rounded-card p-3.5 border border-[#E5E7EB]">
+              <p className="text-xs text-[#9CA3AF] uppercase tracking-wide mb-1.5">Activation Token</p>
+              <div className="flex items-center gap-2">
+                <code className="flex-1 text-xs break-all bg-white border border-[#E5E7EB] rounded-btn px-3 py-2 font-mono text-[#111827]">{newToken.activation_token}</code>
+                <button onClick={() => { navigator.clipboard?.writeText(newToken.activation_token); setCopied(true); setTimeout(() => setCopied(false), 1500) }} className="btn-ghost btn-sm p-2" title="Copy">
+                  {copied ? <Check size={15} className="text-[#2E7D32]" /> : <Copy size={15} />}
+                </button>
+              </div>
+            </div>
+            <div className="flex gap-3 pt-5 mt-4 border-t border-[#E5E7EB]">
+              <button className="btn-primary flex-1" onClick={() => setNewToken(null)}>Done</button>
             </div>
           </div>
         </div>

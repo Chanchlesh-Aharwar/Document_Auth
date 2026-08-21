@@ -36,6 +36,22 @@ export function register(data) {
   return formPost('/api/auth/register', data)
 }
 
+export function activateAccount(token, password) {
+  return formPost('/api/auth/activate', { token, password })
+}
+
+export function validateActivation(token) {
+  return formPost('/api/auth/validate-activation', { token })
+}
+
+export function requestResendActivation(identifier) {
+  return formPost('/api/auth/resend-activation', { identifier })
+}
+
+export function resendActivation(userId) {
+  return formPost(`/api/admin/resend-activation/${userId}`, {})
+}
+
 export function getMe() {
   return request('/api/auth/me')
 }

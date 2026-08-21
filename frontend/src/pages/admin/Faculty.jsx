@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react'
-import { getFaculty, createFaculty, updateFaculty, deleteFaculty, getDepartments } from '../../api'
-import { Search, Plus, Edit3, Trash2, Users, ChevronLeft, ChevronRight, Loader2, X } from 'lucide-react'
+import { getFaculty, createFaculty, updateFaculty, deleteFaculty, getDepartments, resendActivation } from '../../api'
+import { Search, Plus, Edit3, Trash2, Users, ChevronLeft, ChevronRight, Loader2, X, Check, Copy, Mail, AlertTriangle } from 'lucide-react'
 
 const PAGE_SIZE = 10
 
@@ -17,9 +17,11 @@ export default function AdminFaculty() {
   const [search, setSearch] = useState('')
   const [page, setPage] = useState(0)
   const [modal, setModal] = useState(null)
-  const [form, setForm] = useState({ full_name: '', email: '', employee_id: '', department_id: '', designation: 'assistant_professor', password: 'password123' })
+  const [form, setForm] = useState({ full_name: '', email: '', employee_id: '', department_id: '', designation: 'assistant_professor' })
   const [editId, setEditId] = useState(null)
   const [saving, setSaving] = useState(false)
+  const [newToken, setNewToken] = useState(null)
+  const [copied, setCopied] = useState(false)
 
   const load = useCallback(() => {
     setLoading(true)
@@ -33,8 +35,19 @@ export default function AdminFaculty() {
   const pages = Math.ceil(filtered.length / PAGE_SIZE)
   const paginated = filtered.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE)
 
-  const openAdd = () => { setModal('add'); setForm({ full_name: '', email: '', employee_id: '', department_id: '', designation: 'assistant_professor', password: 'password123' }); setEditId(null) }
-  const openEdit = f => { setModal('add'); setEditId(f.id || f.user_id); setForm({ full_name: f.full_name, email: f.email || '', employee_id: f.employee_id, department_id: f.department_id || '', designation: f.designation || 'assistant_professor', password: '' }) }
+  const openAdd = () => { setModal('add'); setForm({ full_name: '', email: '', employee_id: '', department_id: '', designation: 'assistant_professor' }); setEditId(null) }
+  const openEdit = f => { setModal('add'); setEditId(f.id || f.user_id); setForm({ full_name: f.full_name, email: f.email || '', employee_id: f.employee_id, department_id: f.department_id || '', designation: f.designation || 'assistant_professor' }) }
+
+  const statusBadge = (status) => {
+    const s = (status || 'PENDING').toUpperCase()
+    const styles = s === 'ACTIVE' ? 'bg-[#E8F5E9] text-[#2E7D32]' : s === 'DISABLED' || s === 'INACTIVE' ? 'bg-[#FDECEC] text-[#D32F2F]' : 'bg-[#FFF8E1] text-[#F57F17]'
+    return <span className={`px-2 py-0.5 rounded text-xs font-semibold ${styles}`}>{s.charAt(0) + s.slice(1).toLowerCase()}</span>
+  }
+
+  const activationBadge = (f) => {
+    const activated = f?.activation_status === 'ACTIVATED'
+    return <span className={`px-2 py-0.5 rounded text-xs font-semibold ${activated ? 'bg-[#E8F5E9] text-[#2E7D32]' : 'bg-[#FFF8E1] text-[#F57F17]'}`}>{activated ? 'Activated' : 'Pending'}</span>
+  }
 
   const handleSave = async () => {
     setSaving(true)
@@ -43,7 +56,8 @@ export default function AdminFaculty() {
         const data = { full_name: form.full_name, email: form.email, employee_id: form.employee_id, department_id: form.department_id, designation: form.designation }
         await updateFaculty(editId, data)
       } else {
-        await createFaculty(form)
+        const res = await createFaculty(form)
+        if (res.activation_token) { setNewToken(res); setCopied(false) }
       }
       setModal(null); load()
     } catch (e) { alert(e.message) }
@@ -53,6 +67,14 @@ export default function AdminFaculty() {
   const handleDelete = async id => {
     if (!confirm('Delete this faculty member? This will deactivate their account.')) return
     try { await deleteFaculty(id); load() } catch (e) { alert(e.message) }
+  }
+
+  const handleResend = async id => {
+    if (!confirm('Resend the activation email to this faculty member?')) return
+    try {
+      const res = await resendActivation(id)
+      alert(res.message || 'Activation email resent')
+    } catch (e) { alert(e.message) }
   }
 
   return (
@@ -81,17 +103,22 @@ export default function AdminFaculty() {
           ) : (
             <div className="table-wrap border-0 rounded-none">
               <table>
-                <thead><tr><th className="table-header">Name</th><th className="table-header">Employee ID</th><th className="table-header">Email</th><th className="table-header">Department</th><th className="table-header">Designation</th><th className="table-header text-right">Actions</th></tr></thead>
+                <thead><tr><th className="table-header">Name</th><th className="table-header">Employee ID</th><th className="table-header">Email</th><th className="table-header">Department</th><th className="table-header">Designation</th><th className="table-header">Status</th><th className="table-header">Activation</th><th className="table-header text-right">Actions</th></tr></thead>
                 <tbody>
-                  {paginated.map(f => (
+                  {filtered.map(f => (
                     <tr key={f.id || f.user_id}>
                       <td className="table-cell font-medium text-[#111827]">{f.full_name}</td>
                       <td className="table-cell font-mono text-xs">{f.employee_id}</td>
                       <td className="table-cell text-[#9CA3AF]">{f.email || '-'}</td>
                       <td className="table-cell text-[#4B5563]">{f.department_name || '-'}</td>
                       <td className="table-cell text-xs capitalize">{f.designation?.replace('_', ' ') || '-'}</td>
+                      <td className="table-cell">{statusBadge(f.status)}</td>
+                      <td className="table-cell">{activationBadge(f)}</td>
                       <td className="table-cell text-right">
                         <div className="flex gap-1.5 justify-end">
+                          {f.status === 'PENDING' && (
+                            <button onClick={() => handleResend(f.id || f.user_id)} className="btn-ghost btn-sm p-1.5 text-[#667eea] hover:bg-[#EEF2FF]" title="Resend activation email"><Mail size={14} /></button>
+                          )}
                           <button onClick={() => openEdit(f)} className="btn-ghost btn-sm"><Edit3 size={14} /></button>
                           <button onClick={() => handleDelete(f.id || f.user_id)} className="btn-ghost btn-sm text-[#D32F2F] hover:bg-[#FDECEC]"><Trash2 size={14} /></button>
                         </div>
@@ -152,12 +179,6 @@ export default function AdminFaculty() {
                   {designations.map(d => <option key={d.value} value={d.value}>{d.label}</option>)}
                 </select>
               </div>
-              {!editId && (
-                <div>
-                  <label className="label">Password</label>
-                  <input className="input" type="password" value={form.password} onChange={e => setForm(p => ({ ...p, password: e.target.value }))} placeholder="Default: password123" />
-                </div>
-              )}
               <div className="flex gap-3 pt-2">
                 <button onClick={handleSave} disabled={saving || !form.full_name || !form.employee_id || !form.department_id} className="btn-primary flex-1">
                   {saving ? <Loader2 size={15} className="animate-spin" /> : null}
@@ -165,6 +186,40 @@ export default function AdminFaculty() {
                 </button>
                 <button onClick={() => setModal(null)} className="btn-secondary">Cancel</button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {newToken && (
+        <div className="modal-overlay">
+          <div className="modal-content" onClick={e => e.stopPropagation()}>
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="modal-title">Faculty Created — Pending Activation</h3>
+              <button onClick={() => setNewToken(null)} className="p-1.5 rounded-lg text-[#9CA3AF] hover:bg-[#F9FAFB] transition-colors"><X size={18} /></button>
+            </div>
+            {newToken.email_sent ? (
+              <p className="text-sm text-[#4B5563] mb-3">An activation email with a one-time activation link has been sent to the faculty member's email address. The link expires in 7 days.</p>
+            ) : (
+              <div className="mb-4">
+                <div className="alert-warning flex items-start gap-2">
+                  <AlertTriangle size={16} className="mt-0.5 shrink-0" />
+                  <p className="font-medium">{newToken.message || 'Activation email could not be sent.'}</p>
+                </div>
+                <p className="text-sm text-[#4B5563] mt-3">You can manually share the one-time activation token below, or use the mail icon in the faculty list to resend it later.</p>
+              </div>
+            )}
+            <div className="bg-[#F9FAFB] rounded-card p-3.5 border border-[#E5E7EB]">
+              <p className="text-xs text-[#9CA3AF] uppercase tracking-wide mb-1.5">Activation Token</p>
+              <div className="flex items-center gap-2">
+                <code className="flex-1 text-xs break-all bg-white border border-[#E5E7EB] rounded-btn px-3 py-2 font-mono text-[#111827]">{newToken.activation_token}</code>
+                <button onClick={() => { navigator.clipboard?.writeText(newToken.activation_token); setCopied(true); setTimeout(() => setCopied(false), 1500) }} className="btn-ghost btn-sm p-2" title="Copy">
+                  {copied ? <Check size={15} className="text-[#2E7D32]" /> : <Copy size={15} />}
+                </button>
+              </div>
+            </div>
+            <div className="flex gap-3 pt-5 mt-4 border-t border-[#E5E7EB]">
+              <button className="btn-primary flex-1" onClick={() => setNewToken(null)}>Done</button>
             </div>
           </div>
         </div>

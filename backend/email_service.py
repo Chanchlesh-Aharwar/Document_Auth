@@ -4,37 +4,46 @@ from email.mime.multipart import MIMEMultipart
 
 logger = logging.getLogger("email_service")
 
-def send_email(to_email, subject, body):
+def get_setting(*names, default=""):
+    for name in names:
+        val = os.getenv(name)
+        if val:
+            return val
+    return default
+
+def send_email(to_email, subject, body, html=None):
     if not to_email:
         logger.warning("No recipient email provided")
         return False
 
-    smtp_host = os.getenv("SMTP_HOST", "")
-    smtp_port = os.getenv("SMTP_PORT", "")
-    smtp_user = os.getenv("SMTP_USER", "")
-    smtp_pass = os.getenv("SMTP_PASS", "")
-    smtp_from = os.getenv("SMTP_FROM", "")
-    smtp_from_name = os.getenv("SMTP_FROM_NAME", "Academicia Document System")
+    smtp_host = get_setting("SMTP_HOST")
+    smtp_port = get_setting("SMTP_PORT")
+    smtp_user = get_setting("SMTP_USER", "SMTP_USERNAME")
+    smtp_pass = get_setting("SMTP_PASS", "SMTP_PASSWORD")
+    smtp_from = get_setting("SMTP_FROM", "SMTP_FROM_EMAIL", "SMTP_USERNAME")
+    smtp_from_name = os.getenv("SMTP_FROM_NAME", "")
 
     # Try SMTP first if configured
     if smtp_host and smtp_port and smtp_user and smtp_pass:
         try:
             msg = MIMEMultipart("alternative")
             msg["Subject"] = subject
-            msg["From"] = f"{smtp_from_name} <{smtp_from or smtp_user}>"
+            msg["From"] = f"{smtp_from_name} <{smtp_from or smtp_user}>" if smtp_from_name else (smtp_from or smtp_user)
             msg["To"] = to_email
             msg.attach(MIMEText(body, "plain", "utf-8"))
-            html_body = body.replace("\n", "<br>")
-            msg.attach(MIMEText(f"<html><body>{html_body}</body></html>", "html", "utf-8"))
+            msg.attach(MIMEText(html or f"{body}\n", "html", "utf-8"))
 
             port = int(smtp_port)
-            use_tls = port == 587
-            with smtplib.SMTP(smtp_host, port, timeout=15) as server:
-                if use_tls:
-                    server.starttls()
-                if smtp_user and smtp_pass:
+            if port == 465:
+                with smtplib.SMTP_SSL(smtp_host, port, timeout=15) as server:
                     server.login(smtp_user, smtp_pass)
-                server.sendmail(smtp_from or smtp_user, [to_email], msg.as_string())
+                    server.sendmail(smtp_from or smtp_user, [to_email], msg.as_string())
+            else:
+                with smtplib.SMTP(smtp_host, port, timeout=15) as server:
+                    server.starttls()
+                    if smtp_user and smtp_pass:
+                        server.login(smtp_user, smtp_pass)
+                    server.sendmail(smtp_from or smtp_user, [to_email], msg.as_string())
             logger.info(f"Email sent via SMTP to {to_email}: {subject}")
             return True
         except Exception as e:

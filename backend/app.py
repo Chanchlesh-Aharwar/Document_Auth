@@ -16,7 +16,7 @@ from backend.database import (
     StudentProfile, FacultyProfile, Approval, Notification, ActivityLog,
     course_departments
 )
-import shutil, uuid, os, urllib.request, json, csv, io, logging, traceback
+import shutil, uuid, os, urllib.request, json, csv, io, logging, traceback, time
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding
 from jose import jwt, JWTError
@@ -69,11 +69,54 @@ SENDGRID_API_KEY = os.getenv("SENDGRID_API_KEY")
 SENDGRID_FROM = os.getenv("SENDGRID_FROM")
 DOCUMENT_EXPIRY_DAYS = int(os.getenv("DOCUMENT_EXPIRY_DAYS", "365"))
 VERIFICATION_BASE_URL = os.getenv("VERIFICATION_BASE_URL", "http://localhost:3000").rstrip("/")
+FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:3000").rstrip("/")
+SYSTEM_NAME = os.getenv("SYSTEM_NAME", "Academicia Document System")
 
 from backend.email_service import send_email as email_send
 
-def send_email(to_email, subject, body):
-    return email_send(to_email, subject, body)
+def send_email(to_email, subject, body, html=None):
+    return email_send(to_email, subject, body, html)
+
+def build_activation_email(profile_type, full_name, identifier_label, identifier_value, email, activation_token):
+    """Build the plain + HTML activation email body. No password is ever included."""
+    activation_link = f"{FRONTEND_URL}/activate/{activation_token}"
+    expires_at = (datetime.utcnow() + timedelta(days=ACTIVATION_TOKEN_EXPIRE_DAYS)).strftime("%B %d, %Y")
+    subject = f"Activate your {SYSTEM_NAME} account"
+    plain = (
+        f"Dear {full_name},\n\n"
+        f"Your {profile_type} account has been created on {SYSTEM_NAME}.\n\n"
+        f"{identifier_label}: {identifier_value}\n"
+        f"Account email: {email or 'N/A'}\n\n"
+        f"To complete your registration and set your password, click the link below:\n\n"
+        f"{activation_link}\n\n"
+        f"This activation link is valid for {ACTIVATION_TOKEN_EXPIRE_DAYS} days (until {expires_at}).\n"
+        f"If you did not request this account, please ignore this email.\n\n"
+        f"Regards,\n{SYSTEM_NAME}"
+    )
+    html = (
+        "<div style=\"font-family:Arial,Helvetica,sans-serif;max-width:560px;margin:auto;border:1px solid #e5e7eb;"
+        "border-radius:12px;overflow:hidden;\">"
+        "<div style=\"background:linear-gradient(135deg,#667eea 0%,#764ba2 100%);padding:20px;color:#fff;\">"
+        f"<h2 style=\"margin:0;\">{SYSTEM_NAME}</h2></div>"
+        f"<div style=\"padding:24px;color:#111827;\">"
+        f"<p>Dear <strong>{full_name}</strong>,</p>"
+        f"<p>Your <strong>{profile_type}</strong> account has been created.</p>"
+        f"<table style=\"font-size:14px;margin:16px 0;\">"
+        f"<tr><td style=\"padding:4px 12px 4px 0;color:#6b7280;\">{identifier_label}:</td>"
+        f"<td style=\"padding:4px 0;\"><strong>{identifier_value}</strong></td></tr>"
+        f"<tr><td style=\"padding:4px 12px 4px 0;color:#6b7280;\">Account email:</td>"
+        f"<td style=\"padding:4px 0;\">{email or 'N/A'}</td></tr></table>"
+        f"<p>To activate your account and set your password, click the button below:</p>"
+        f"<a href=\"{activation_link}\" style=\"display:inline-block;margin:8px 0;padding:12px 28px;color:#fff;"
+        f"background:linear-gradient(135deg,#667eea 0%,#764ba2 100%);border-radius:8px;text-decoration:none;"
+        f"font-weight:bold;\">Activate My Account</a>"
+        f"<p style=\"font-size:13px;color:#6b7280;\">Or open this link in your browser:<br>"
+        f"<a href=\"{activation_link}\">{activation_link}</a></p>"
+        f"<p style=\"font-size:13px;color:#6b7280;\">This link is valid for {ACTIVATION_TOKEN_EXPIRE_DAYS} days "
+        f"(until {expires_at}). If you did not request this account, please ignore this email.</p>"
+        "</div></div>"
+    )
+    return subject, plain, html
 
 from backend.auth_utils import (
     hash_password, verify_password, create_access_token, get_current_user,
@@ -133,6 +176,7 @@ app.mount("/output", StaticFiles(directory=OUTPUT_FOLDER), name="output")
 @app.get("/student/{path:path}")
 @app.get("/faculty/{path:path}")
 @app.get("/admin/{path:path}")
+@app.get("/activate/{path:path}")
 @app.get("/viewer/{doc_id}")
 async def spa_fallback():
     dist_index = os.path.join(REACT_DIST, "index.html")
@@ -172,12 +216,14 @@ def login(identifier: str = Form(...), password: str = Form(...)):
         db.close()
         raise HTTPException(status_code=401, detail="Invalid credentials")
     status = (user.status or "PENDING").upper()
-    if status == "PENDING":
-        db.close()
-        raise HTTPException(status_code=403, detail="Account is pending activation. Please activate your account.")
-    if status in ("DISABLED", "INACTIVE"):
-        db.close()
-        raise HTTPException(status_code=403, detail="Account is disabled. Please contact the administration.")
+    # Login status validation applies to Student/Faculty only; Admin login is unchanged.
+    if user.role.name != "admin":
+        if status == "PENDING":
+            db.close()
+            raise HTTPException(status_code=403, detail="Your account has not been activated yet. Please check your email and activate your account.")
+        if status in ("DISABLED", "INACTIVE"):
+            db.close()
+            raise HTTPException(status_code=403, detail="Your account is currently disabled. Please contact the college administration.")
     if not user.hashed_password or not verify_password(password, user.hashed_password):
         db.close()
         raise HTTPException(status_code=401, detail="Invalid credentials")
@@ -277,6 +323,157 @@ def activate_account(token: str = Form(...), password: str = Form(...)):
     db.commit()
     db.close()
     return {"message": "Account activated successfully. You can now login."}
+
+@app.post("/api/auth/validate-activation")
+def validate_activation(token: str = Form(...)):
+    """Validate an activation token WITHOUT activating. Used by the activation page
+    to decide whether to show the password form. Never returns token/hash data."""
+    token_hash = hash_activation_token(token)
+    db = SessionLocal()
+    user = db.query(User).filter(User.activation_token_hash == token_hash).first()
+    if not user:
+        db.close()
+        raise HTTPException(status_code=400, detail="Invalid or expired activation token")
+    if user.status and user.status.upper() == "ACTIVE":
+        db.close()
+        raise HTTPException(status_code=400, detail="This account has already been activated. Please sign in.")
+    if not user.activation_expires_at or datetime.utcnow() > user.activation_expires_at:
+        db.close()
+        raise HTTPException(status_code=400, detail="This activation link has expired. Please request a new one.")
+    student = db.query(StudentProfile).filter(StudentProfile.user_id == user.id).first()
+    faculty = db.query(FacultyProfile).filter(FacultyProfile.user_id == user.id).first()
+    name = (student.full_name if student else None) or (faculty.full_name if faculty else None)
+    role = "student" if student else "faculty"
+    db.close()
+    return {"valid": True, "role": role, "full_name": name or ""}
+
+@app.post("/api/auth/resend-activation")
+def self_resend_activation(identifier: str = Form(...)):
+    """Self-service resend: user provides their email/enrollment/employee id.
+    Only sends a new link if the account is still PENDING."""
+    db = SessionLocal()
+    user = None
+    if "@" in identifier:
+        user = db.query(User).filter(User.email == identifier).first()
+    if not user:
+        sp = db.query(StudentProfile).filter(StudentProfile.enrollment_number == identifier).first()
+        if sp:
+            user = sp.user
+    if not user:
+        fp = db.query(FacultyProfile).filter(FacultyProfile.employee_id == identifier).first()
+        if fp:
+            user = fp.user
+    if not user:
+        db.close()
+        raise HTTPException(status_code=404, detail="No pending account found for that identifier.")
+    if user.status and user.status.upper() == "ACTIVE":
+        db.close()
+        raise HTTPException(status_code=400, detail="This account has already been activated. Please sign in.")
+    if not user.email:
+        db.close()
+        raise HTTPException(status_code=400, detail="No email is on file for this account. Contact the administration.")
+
+    # Rate limit / cooldown (shared with admin resend)
+    _now = time.time()
+    _last = _resend_cooldown.get(user.id)
+    if _last and _now - _last < RESEND_COOLDOWN_SECONDS:
+        db.close()
+        raise HTTPException(status_code=429, detail="Please wait a moment before requesting another activation email.")
+
+    student = db.query(StudentProfile).filter(StudentProfile.user_id == user.id).first()
+    faculty = db.query(FacultyProfile).filter(FacultyProfile.user_id == user.id).first()
+    if student:
+        profile_type, full_name, id_label, id_value = "student", student.full_name, "Enrollment Number", student.enrollment_number
+    else:
+        profile_type, full_name, id_label, id_value = "faculty", faculty.full_name, "Employee ID", faculty.employee_id
+
+    activation_token = generate_activation_token()
+    user.activation_token_hash = hash_activation_token(activation_token)
+    user.activation_expires_at = datetime.utcnow() + timedelta(days=ACTIVATION_TOKEN_EXPIRE_DAYS)
+    user.status = "PENDING"
+    db.commit()
+    _resend_cooldown[user.id] = time.time()
+    user_email = user.email
+    db.close()
+
+    subject, plain_body, html_body = build_activation_email(
+        profile_type, full_name, id_label, id_value, user_email, activation_token)
+    email_sent = False
+    try:
+        email_sent = send_email(user_email, subject, plain_body, html_body)
+    except Exception as e:
+        logger.error(f"Self-service resend failed for {user_email}: {e}", exc_info=True)
+    if not email_sent:
+        return {"message": "We could not send the activation email (email delivery is not configured). Please contact the administration.", "email_sent": False}
+    return {"message": "A new activation link has been sent to your email address.", "email_sent": True}
+
+
+# In-memory cooldown to prevent activation-email abuse (per account).
+_resend_cooldown = {}
+RESEND_COOLDOWN_SECONDS = 60
+
+@app.post("/api/admin/resend-activation/{user_id}")
+def resend_activation(user_id: str, _=Depends(get_admin)):
+    # Rate limit / cooldown
+    now = time.time()
+    last = _resend_cooldown.get(user_id)
+    if last and now - last < RESEND_COOLDOWN_SECONDS:
+        raise HTTPException(status_code=429, detail="Please wait a moment before requesting another activation email.")
+
+    db = SessionLocal()
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        db.close()
+        raise HTTPException(status_code=404, detail="User not found")
+    status = (user.status or "PENDING").upper()
+    if status == "ACTIVE":
+        db.close()
+        raise HTTPException(status_code=400, detail="Account is already activated")
+    if status in ("DISABLED", "INACTIVE"):
+        db.close()
+        raise HTTPException(status_code=400, detail="Only pending accounts can receive an activation email.")
+    if not user.email:
+        db.close()
+        raise HTTPException(status_code=400, detail="This account has no email address on file. Update the email first.")
+
+    student = db.query(StudentProfile).filter(StudentProfile.user_id == user_id).first()
+    faculty = db.query(FacultyProfile).filter(FacultyProfile.user_id == user_id).first()
+    if student:
+        profile_type = "student"
+        full_name = student.full_name
+        identifier_label = "Enrollment Number"
+        identifier_value = student.enrollment_number
+    elif faculty:
+        profile_type = "faculty"
+        full_name = faculty.full_name
+        identifier_label = "Employee ID"
+        identifier_value = faculty.employee_id
+    else:
+        db.close()
+        raise HTTPException(status_code=400, detail="Account profile not found")
+
+    # Invalidate previous token, generate a new one, store hash + new expiry.
+    activation_token = generate_activation_token()
+    expires_at = datetime.utcnow() + timedelta(days=ACTIVATION_TOKEN_EXPIRE_DAYS)
+    user.activation_token_hash = hash_activation_token(activation_token)
+    user.activation_expires_at = expires_at
+    db.commit()
+    user_email = user.email
+    db.close()
+    _resend_cooldown[user_id] = time.time()
+
+    subject, plain_body, html_body = build_activation_email(
+        profile_type, full_name, identifier_label, identifier_value, user_email, activation_token)
+    email_sent = False
+    try:
+        email_sent = send_email(user_email, subject, plain_body, html_body)
+    except Exception as e:
+        logger.error(f"Resend activation email failed for {user_id}: {e}", exc_info=True)
+
+    # Never expose the raw token to the Admin UI.
+    if email_sent:
+        return {"message": "Activation email sent successfully.", "email_sent": True}
+    return {"message": "Activation email could not be sent (email delivery is not configured or failed). The account remains pending; try again shortly.", "email_sent": False}
 
 @app.get("/api/auth/me")
 def get_me(user: User = Depends(get_current_user)):
@@ -426,26 +623,60 @@ def create_faculty(full_name: str = Form(...), email: str = Form(""), employee_i
                    department_id: str = Form(...), designation: str = Form("assistant_professor"),
                    _=Depends(get_admin)):
     db = SessionLocal()
+    if db.query(FacultyProfile).filter(FacultyProfile.employee_id == employee_id).first():
+        db.close()
+        raise HTTPException(status_code=400, detail="Employee ID already exists")
+    if email:
+        if "@" not in email or not email.split("@")[1]:
+            db.close()
+            raise HTTPException(status_code=400, detail="Invalid email address")
+        if db.query(User).filter(User.email == email).first():
+            db.close()
+            raise HTTPException(status_code=400, detail="Email already in use")
     role = db.query(Role).filter(Role.name == designation).first()
     if not role:
         roles = db.query(Role).all()
         designation = "assistant_professor"
         role = db.query(Role).filter(Role.name == designation).first()
     activation_token = generate_activation_token()
+    expires_at = datetime.utcnow() + timedelta(days=ACTIVATION_TOKEN_EXPIRE_DAYS)
     uid = str(uuid.uuid4())
     user = User(id=uid, role_id=role.id, hashed_password=None,
                 email=email or None, status="PENDING",
                 activation_token_hash=hash_activation_token(activation_token),
-                activation_expires_at=datetime.utcnow() + timedelta(days=ACTIVATION_TOKEN_EXPIRE_DAYS))
+                activation_expires_at=expires_at)
     db.add(user)
     fp = FacultyProfile(user_id=uid, employee_id=employee_id, full_name=full_name,
                         department_id=department_id, designation=designation)
     db.add(fp)
     db.commit()
     db.close()
-    return {"message": "Faculty created (account pending activation)", "user_id": uid,
-            "activation_token": activation_token,
-            "activation_expires_at": (datetime.utcnow() + timedelta(days=ACTIVATION_TOKEN_EXPIRE_DAYS)).isoformat()}
+
+    email_sent = False
+    email_error = None
+    if email:
+        subject, plain_body, html_body = build_activation_email(
+            "faculty", full_name, "Employee ID", employee_id, email, activation_token)
+        try:
+            email_sent = send_email(email, subject, plain_body, html_body)
+            if not email_sent:
+                email_error = "Account created but activation email could not be sent (SMTP not configured or failed)."
+        except Exception as e:
+            logger.error(f"Faculty activation email failed for {uid}: {e}", exc_info=True)
+            email_error = "Account created but activation email could not be sent due to an internal error."
+    else:
+        email_error = "Account created but no email address was provided, so no activation email was sent."
+
+    message = "Faculty created (account pending activation)"
+    if email_error:
+        message += f". {email_error} You can resend the activation email from the admin panel."
+    return {
+        "message": message,
+        "user_id": uid,
+        "email_sent": email_sent,
+        "activation_token": activation_token,
+        "activation_expires_at": expires_at.isoformat()
+    }
 
 @app.put("/api/admin/faculty/{user_id}")
 def update_faculty(user_id: str, full_name: str = Form(None), email: str = Form(None),
@@ -490,16 +721,21 @@ def create_student(full_name: str = Form(...), email: str = Form(""), enrollment
     if db.query(StudentProfile).filter(StudentProfile.enrollment_number == enrollment_number).first():
         db.close()
         raise HTTPException(status_code=400, detail="Enrollment number already exists")
-    if email and db.query(User).filter(User.email == email).first():
-        db.close()
-        raise HTTPException(status_code=400, detail="Email already in use")
+    if email:
+        if "@" not in email or not email.split("@")[1]:
+            db.close()
+            raise HTTPException(status_code=400, detail="Invalid email address")
+        if db.query(User).filter(User.email == email).first():
+            db.close()
+            raise HTTPException(status_code=400, detail="Email already in use")
     role = db.query(Role).filter(Role.name == "student").first()
     activation_token = generate_activation_token()
+    expires_at = datetime.utcnow() + timedelta(days=ACTIVATION_TOKEN_EXPIRE_DAYS)
     uid = str(uuid.uuid4())
     user = User(id=uid, role_id=role.id, hashed_password=None,
                 email=email or None, status="PENDING",
                 activation_token_hash=hash_activation_token(activation_token),
-                activation_expires_at=datetime.utcnow() + timedelta(days=ACTIVATION_TOKEN_EXPIRE_DAYS))
+                activation_expires_at=expires_at)
     db.add(user)
     if not course_id:
         course = db.query(Course).join(course_departments).filter(course_departments.c.department_id == department_id).first()
@@ -511,9 +747,32 @@ def create_student(full_name: str = Form(...), email: str = Form(""), enrollment
     db.add(sp)
     db.commit()
     db.close()
-    return {"message": "Student created (account pending activation)", "user_id": uid,
-            "activation_token": activation_token,
-            "activation_expires_at": (datetime.utcnow() + timedelta(days=ACTIVATION_TOKEN_EXPIRE_DAYS)).isoformat()}
+
+    email_sent = False
+    email_error = None
+    if email:
+        subject, plain_body, html_body = build_activation_email(
+            "student", full_name, "Enrollment Number", enrollment_number, email, activation_token)
+        try:
+            email_sent = send_email(email, subject, plain_body, html_body)
+            if not email_sent:
+                email_error = "Account created but activation email could not be sent (SMTP not configured or failed)."
+        except Exception as e:
+            logger.error(f"Student activation email failed for {uid}: {e}", exc_info=True)
+            email_error = "Account created but activation email could not be sent due to an internal error."
+    else:
+        email_error = "Account created but no email address was provided, so no activation email was sent."
+
+    message = "Student created (account pending activation)"
+    if email_error:
+        message += f". {email_error} You can resend the activation email from the admin panel."
+    return {
+        "message": message,
+        "user_id": uid,
+        "email_sent": email_sent,
+        "activation_token": activation_token,
+        "activation_expires_at": expires_at.isoformat()
+    }
 
 @app.get("/api/faculty")
 def list_faculty(department_id: str = None):
@@ -528,7 +787,9 @@ def list_faculty(department_id: str = None):
         result.append({
             "id": f.user_id, "user_id": f.user_id, "full_name": f.full_name, "employee_id": f.employee_id,
             "designation": f.designation, "department_id": f.department_id,
-            "department_name": dept_name, "email": f.user.email if f.user else None
+            "department_name": dept_name, "email": f.user.email if f.user else None,
+            "status": (f.user.status or "PENDING") if f.user else "PENDING",
+            "activation_status": "ACTIVATED" if (f.user and f.user.activated_at) else "PENDING"
         })
     db.close()
     return result
@@ -554,7 +815,9 @@ def list_students(search: str = "", page: int = 1, per_page: int = 20, _=Depends
             "course_id": s.course_id,
             "semester": s.semester, "section": s.section, "mobile": s.mobile,
             "address": s.address, "admission_year": s.admission_year,
-            "email": s.user.email if s.user else None
+            "email": s.user.email if s.user else None,
+            "status": (s.user.status or "PENDING") if s.user else "PENDING",
+            "activation_status": "ACTIVATED" if (s.user and s.user.activated_at) else "PENDING"
         })
     db.close()
     return {"items": result, "total": total, "page": page, "per_page": per_page}
@@ -583,7 +846,6 @@ def bulk_import_students(file: UploadFile = File(...), _=Depends(get_admin)):
             continue
         enrollment = row.get("enrollment_number") or row.get("enrollment number", "")
         semester = row.get("semester", "1")
-        pwd = row.get("password", "password123")
         email = row.get("email") or None
 
         dept = db.query(Department).filter(Department.name == dept_name).first()
@@ -595,9 +857,18 @@ def bulk_import_students(file: UploadFile = File(...), _=Depends(get_admin)):
             errors.append(f"Row {i}: course '{course_name}' not found")
             continue
         enroll_val = enrollment or f"ENR{uuid.uuid4().hex[:8].upper()}"
+        if db.query(StudentProfile).filter(StudentProfile.enrollment_number == enroll_val).first():
+            errors.append(f"Row {i}: enrollment number '{enroll_val}' already exists")
+            continue
+        if email and db.query(User).filter(User.email == email).first():
+            errors.append(f"Row {i}: email '{email}' already in use")
+            continue
+        activation_token = generate_activation_token()
         user = User(id=str(uuid.uuid4()), role_id=student_role.id,
-                    hashed_password=hash_password(pwd),
-                    email=email, status="active")
+                    hashed_password=None,
+                    email=email, status="PENDING",
+                    activation_token_hash=hash_activation_token(activation_token),
+                    activation_expires_at=datetime.utcnow() + timedelta(days=ACTIVATION_TOKEN_EXPIRE_DAYS))
         db.add(user)
         sp = StudentProfile(
             id=str(uuid.uuid4()), user_id=user.id, enrollment_number=enroll_val,

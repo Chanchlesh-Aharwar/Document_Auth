@@ -5,6 +5,7 @@ import Login from './pages/Login'
 import Register from './pages/Register'
 import ForgotPassword from './pages/ForgotPassword'
 import VerificationPage from './pages/VerificationPage'
+import Activate from './pages/Activate'
 import StudentDashboard from './pages/student/Dashboard'
 import StudentUpload from './pages/student/Upload'
 import StudentDocuments from './pages/student/Documents'
@@ -60,6 +61,7 @@ export default function App() {
           <Route path="/register" element={<Public><Register /></Public>} />
           <Route path="/forgot-password" element={<Public><ForgotPassword /></Public>} />
           <Route path="/verify/:verificationId" element={<VerificationPage />} />
+          <Route path="/activate/:token" element={<Activate />} />
           <Route path="/dashboard" element={<Protected><AdminDashboard /></Protected>} />
           <Route path="/student/upload" element={<Protected role="student"><StudentUpload /></Protected>} />
           <Route path="/student/documents" element={<Protected role="student"><StudentDocuments /></Protected>} />
