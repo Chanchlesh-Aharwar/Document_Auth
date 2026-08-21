@@ -17,10 +17,6 @@ services:
         value: https://your-netlify-app.netlify.app
       - key: VERIFICATION_BASE_URL
         value: https://your-netlify-app.netlify.app
-      - key: SMTP_HOST
-        value: ""
-      - key: SMTP_PORT
-        value: ""
 
 databases:
   - name: academicia-db
